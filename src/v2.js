@@ -111,22 +111,29 @@ export async function vibeguardSetup(ctx) {
     // Request parts can be frozen or shared with stored history. Work on owned
     // copies so redaction never mutates the canonical conversation.
     if (Array.isArray(input.system)) {
-      const system = structuredClone(input.system)
-      for (const part of system) {
-        if (isObject(part) && typeof part.text === "string") {
-          part.text = redactText(part.text, patterns, session).text
-        }
-      }
-      input.system = system
+      input.system = input.system.map((part) =>
+        isObject(part) && typeof part.text === "string"
+          ? { ...part, text: redactText(part.text, patterns, session).text }
+          : part,
+      )
     }
 
     if (Array.isArray(input.messages)) {
-      const messages = structuredClone(input.messages)
-      for (const message of messages) {
-        if (!isObject(message) || !Array.isArray(message.content)) continue
-        for (const part of message.content) redactContentPart(part, patterns, session)
-      }
-      input.messages = messages
+      input.messages = input.messages.map((message) => {
+        if (!isObject(message) || !Array.isArray(message.content)) return message
+        const content = message.content.map((part) => {
+          if (!isObject(part) || !["text", "reasoning", "compaction", "tool-call", "tool-result"].includes(part.type)) {
+            return part
+          }
+          // Media assets can be class instances and must not be cloned.
+          const copy = { ...part }
+          if (isObject(part.input)) copy.input = structuredClone(part.input)
+          if (isObject(part.result)) copy.result = structuredClone(part.result)
+          redactContentPart(copy, patterns, session)
+          return copy
+        })
+        return { ...message, content }
+      })
     }
   }
   for (const hook of ["context", "compaction", "generate", "title"]) {
