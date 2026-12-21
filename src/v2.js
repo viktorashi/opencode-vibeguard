@@ -3,6 +3,8 @@ import { buildPatternSet } from "./patterns.js"
 import { PlaceholderSession } from "./session.js"
 import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
+import { restoreText } from "./restore.js"
+import { definition } from "../rpc.js"
 
 /**
  * OpenCode V2 适配层。
@@ -27,8 +29,7 @@ import { redactDeep, restoreDeep } from "./deep.js"
  * - `session.hook("context")`      请求前脱敏（对应 V1 `experimental.chat.messages.transform`）
  * - `tool.hook("execute.before")`  工具执行前还原占位符（对应 V1 `tool.execute.before`）
  *
- * 已知差异：V2 目前没有等价于 V1 `experimental.text.complete` 的钩子，
- * 因此“响应完成后还原展示文本”这一步在 V2 下无法实现（详见 README）。
+ * V2 通过可选的 TUI 预处理钩子只还原显示，不修改存储的消息（详见 README）。
  */
 export const PLUGIN_ID = "opencode-vibeguard"
 
@@ -102,6 +103,20 @@ export async function vibeguardSetup(ctx) {
 
   const registrations = []
 
+  // Never create a session or expose mappings for an unknown session. This RPC
+  // returns only the requested text, not the mapping table.
+  if (ctx.rpc?.register) {
+    registrations.push(await ctx.rpc.register(definition, {
+      restoreText: async ({ sessionID, text }) => {
+        const session = sessions.get(sessionID)
+        if (!session) return text
+        session.cleanup()
+        const restored = restoreText(text, session)
+        return restored.length <= 65536 ? restored : text
+      },
+    }))
+  }
+
   // 请求前脱敏：system + 全部消息分片。
   const redactRequest = (input) => {
     const session = getSession(input?.sessionID)
@@ -157,6 +172,7 @@ export async function vibeguardSetup(ctx) {
 
   // V2 在卸载/销毁时调用返回的 cleanup。
   return async () => {
+    sessions.clear()
     for (const registration of registrations) {
       try {
         await registration?.dispose?.()
