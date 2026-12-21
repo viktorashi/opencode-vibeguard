@@ -106,6 +106,14 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       }
       assert.ok(hooks["tool:execute.before"])
 
+      class MediaAsset { bytes() { return "example" } }
+      const asset = new MediaAsset()
+      const media = { type: "media", asset }
+      const mediaRequest = { sessionID: "ses_test", messages: [{ role: "user", content: [media] }] }
+      hooks["session:context"](mediaRequest)
+      assert.equal(mediaRequest.messages[0].content[0].asset, asset)
+      assert.equal(asset.bytes(), "example")
+
       const input = {
         sessionID: "ses_test",
         system: [{ type: "text", text: "system SUPERSECRET-123" }],
