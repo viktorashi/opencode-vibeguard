@@ -103,28 +103,35 @@ export async function vibeguardSetup(ctx) {
   const registrations = []
 
   // 请求前脱敏：system + 全部消息分片。
-  registrations.push(
-    await ctx.session.hook("context", (input) => {
-      const session = getSession(input?.sessionID)
-      if (!session) return
-      session.cleanup()
+  const redactRequest = (input) => {
+    const session = getSession(input?.sessionID)
+    if (!session) return
+    session.cleanup()
 
-      if (Array.isArray(input.system)) {
-        for (const part of input.system) {
-          if (isObject(part) && typeof part.text === "string") {
-            part.text = redactText(part.text, patterns, session).text
-          }
+    // Request parts can be frozen or shared with stored history. Work on owned
+    // copies so redaction never mutates the canonical conversation.
+    if (Array.isArray(input.system)) {
+      const system = structuredClone(input.system)
+      for (const part of system) {
+        if (isObject(part) && typeof part.text === "string") {
+          part.text = redactText(part.text, patterns, session).text
         }
       }
+      input.system = system
+    }
 
-      if (Array.isArray(input.messages)) {
-        for (const message of input.messages) {
-          if (!isObject(message) || !Array.isArray(message.content)) continue
-          for (const part of message.content) redactContentPart(part, patterns, session)
-        }
+    if (Array.isArray(input.messages)) {
+      const messages = structuredClone(input.messages)
+      for (const message of messages) {
+        if (!isObject(message) || !Array.isArray(message.content)) continue
+        for (const part of message.content) redactContentPart(part, patterns, session)
       }
-    }),
-  )
+      input.messages = messages
+    }
+  }
+  for (const hook of ["context", "compaction", "generate", "title"]) {
+    registrations.push(await ctx.session.hook(hook, redactRequest))
+  }
 
   // 工具执行前还原：保证本机拿到真实值。
   registrations.push(
@@ -132,7 +139,12 @@ export async function vibeguardSetup(ctx) {
       const session = getSession(input?.sessionID)
       if (!session) return
       session.cleanup()
-      restoreDeep(input?.input, session)
+      // V2 tool inputs may be deeply frozen. Restore an owned copy and replace
+      // the mutable event field rather than mutating the tool's input in place.
+      // Wrap primitives so restoreDeep also validates and restores string input.
+      const restored = { value: structuredClone(input?.input) }
+      restoreDeep(restored, session)
+      input.input = restored.value
     }),
   )
 

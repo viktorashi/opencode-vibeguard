@@ -44,14 +44,14 @@ function makeFakeContext(directory) {
   }
 }
 
-function withConfig(config, run) {
+async function withConfig(config, run) {
   const dir = mkdtempSync(join(tmpdir(), "vibeguard-"))
   const file = join(dir, "vibeguard.config.json")
   writeFileSync(file, JSON.stringify(config))
   const prev = process.env.OPENCODE_VIBEGUARD_CONFIG
   process.env.OPENCODE_VIBEGUARD_CONFIG = file
   try {
-    return run(dir)
+    return await run(dir)
   } finally {
     if (prev === undefined) delete process.env.OPENCODE_VIBEGUARD_CONFIG
     else process.env.OPENCODE_VIBEGUARD_CONFIG = prev
@@ -87,7 +87,18 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       const { ctx, hooks } = makeFakeContext(dir)
       const cleanup = await vibeguardSetup(ctx)
       assert.equal(typeof cleanup, "function")
-      assert.ok(hooks["session:context"])
+      for (const name of ["context", "compaction", "generate", "title"]) {
+        assert.ok(hooks[`session:${name}`])
+        const source = Object.freeze({ type: "text", text: "SUPERSECRET-123" })
+        const request = {
+          sessionID: "ses_test",
+          system: Object.freeze([source]),
+          messages: Object.freeze([Object.freeze({ role: "user", content: Object.freeze([source]) })]),
+        }
+        hooks[`session:${name}`](request)
+        assert.doesNotMatch(JSON.stringify(request), /SUPERSECRET-123/)
+        assert.equal(source.text, "SUPERSECRET-123")
+      }
       assert.ok(hooks["tool:execute.before"])
 
       const input = {
@@ -121,6 +132,19 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       const toolInput = { sessionID: "ses_test", input: { command: redactedText } }
       await hooks["tool:execute.before"](toolInput)
       assert.equal(toolInput.input.command, "key=SUPERSECRET-123")
+
+      const frozen = Object.freeze({ nested: Object.freeze([redactedText]) })
+      const frozenEvent = { sessionID: "ses_test", input: frozen }
+      await hooks["tool:execute.before"](frozenEvent)
+      assert.deepEqual(frozenEvent.input, { nested: ["key=SUPERSECRET-123"] })
+      assert.equal(frozen.nested[0], redactedText)
+
+      const freeformEvent = { sessionID: "ses_test", input: redactedText }
+      await hooks["tool:execute.before"](freeformEvent)
+      assert.equal(freeformEvent.input, "key=SUPERSECRET-123")
+
+      const unknownEvent = { sessionID: "ses_test", input: "__VG_" + "API_KEY_123456789abc__" }
+      assert.throws(() => hooks["tool:execute.before"](unknownEvent), /refusing to run the tool/)
 
       await cleanup()
     },
