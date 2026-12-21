@@ -38,7 +38,7 @@ function makeFakeContext(directory) {
     hooks,
     ctx: {
       location: { directory },
-      session: { hook: register("session") },
+      session: { hook: register("session"), location: async () => ({ directory }) },
       tool: { hook: register("tool") },
     },
   }
@@ -77,6 +77,63 @@ test("V2: setup is a no-op when no config is found", async () => {
     else process.env.HOME = prevHome
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test("V2: workspace setup never registers restoration RPC", async () => {
+  await withConfig({ enabled: true }, async (dir) => {
+    const { ctx, hooks } = makeFakeContext(dir)
+    ctx.location.workspaceID = "workspace"
+    let registered = false
+    ctx.rpc = { register: async () => { registered = true } }
+    const cleanup = await vibeguardSetup(ctx)
+    assert.equal(registered, false)
+    assert.equal(typeof hooks["session:context"], "function")
+    await cleanup()
+  })
+})
+
+test("V2: restore RPC requires a live, trusted, matching base location", async () => {
+  await withConfig({ enabled: true, patterns: { keywords: [{ value: "PRIVATE-VALUE", category: "KEY" }] } }, async (dir) => {
+    const { ctx, hooks } = makeFakeContext(dir)
+    let rpc
+    ctx.rpc = { register: async (_definition, handlers) => { rpc = handlers; return { dispose() {} } } }
+    const cleanup = await vibeguardSetup(ctx)
+    const input = { sessionID: "test", messages: [{ role: "user", content: [{ type: "text", text: "PRIVATE-VALUE" }] }] }
+    hooks["session:context"](input)
+    const text = input.messages[0].content[0].text
+    assert.equal(await rpc.restoreText({ sessionID: "test", text }), "PRIVATE-VALUE")
+    const cases = [undefined, async () => undefined, async () => { throw new Error("not found") },
+      async () => ({ directory: dir, workspaceID: "wrk_test" }), async () => ({ directory: "/moved" })]
+    for (const location of cases) {
+      ctx.session.location = location
+      assert.equal(await rpc.restoreText({ sessionID: "test", text }), text)
+    }
+    let complete
+    ctx.session.location = () => new Promise((resolve) => { complete = resolve })
+    const pending = rpc.restoreText({ sessionID: "test", text })
+    await cleanup()
+    complete({ directory: dir })
+    assert.equal(await pending, text)
+  })
+})
+
+test("V2: restore RPC bounds repeated large replacements before joining", async () => {
+  const secret = "R".repeat(4096)
+  await withConfig({ enabled: true, patterns: { keywords: [{ value: secret, category: "LARGE" }] } }, async (dir) => {
+    const { ctx, hooks } = makeFakeContext(dir)
+    let rpc
+    ctx.rpc = { register: async (_definition, handlers) => { rpc = handlers; return { dispose() {} } } }
+    const cleanup = await vibeguardSetup(ctx)
+    const input = { sessionID: "large", messages: [{ role: "user", content: [{ type: "text", text: secret }] }] }
+    hooks["session:context"](input)
+    const placeholder = input.messages[0].content[0].text
+    assert.notEqual(placeholder, secret)
+    const underLimit = Array(15).fill(placeholder).join(" ")
+    assert.equal(await rpc.restoreText({ sessionID: "large", text: underLimit }) === Array(15).fill(secret).join(" "), true)
+    const oversized = Array(500).fill(placeholder).join(" ")
+    assert.equal(await rpc.restoreText({ sessionID: "large", text: oversized }), oversized)
+    await cleanup()
+  })
 })
 
 test("V2: context hook redacts text and tool parts, tool hook restores args", async () => {

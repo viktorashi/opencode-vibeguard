@@ -14,7 +14,9 @@ export default {
       signal: createSignal,
     })
     const unregister = ctx.markdown.registerPreprocessor(display.preprocess)
+    const unsubscribe = ctx.data?.on?.("session.moved", (event) => display.invalidateSession(event.data.sessionID))
     return () => {
+      unsubscribe?.()
       unregister()
       display.dispose()
     }

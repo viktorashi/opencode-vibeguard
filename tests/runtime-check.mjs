@@ -21,6 +21,10 @@ const { Effect, Layer } = await load("packages/core/node_modules/effect/dist/ind
 const { Plugin } = await load("packages/core/src/plugin.ts")
 const { PluginModule } = await load("packages/core/src/plugin/module.ts")
 const { PluginHooks } = await load("packages/core/src/plugin/hooks.ts")
+const { Session } = await load("packages/core/src/session.ts")
+const { Location } = await load("packages/core/src/location.ts")
+const { Bus } = await load("packages/core/src/bus.ts")
+const { SessionEvent } = await load("packages/core/src/session/event.ts")
 const { Rpc } = await load("packages/core/src/rpc.ts")
 const { Watcher } = await load("packages/core/src/filesystem/watcher.ts")
 const { AppNodeBuilder } = await load("packages/core/src/effect/app-node-builder.ts")
@@ -51,27 +55,68 @@ try {
     const plugins = yield* Plugin.Service
     const hooks = yield* PluginHooks.Service
     const rpc = yield* Rpc.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    const bus = yield* Bus.Service
+    const base = yield* sessions.create({ location: { directory: location.directory } })
+    const workspace = yield* sessions.create({ location: { directory: location.directory, workspaceID: "wrk_probe" } })
+    const moved = yield* sessions.create({ location: { directory: location.directory } })
+    const removed = yield* sessions.create({ location: { directory: location.directory } })
     const loaded = yield* modules.load({ type: "add", target, options: {} })
     assert.equal(loaded.id, "opencode-vibeguard")
     yield* plugins.activate([loaded])
     yield* plugins.awaitActivation
     const source = Object.freeze({ type: "text", text: "RUNTIME-TEST-VALUE" })
-    const input = { sessionID: "runtime-session", system: [], messages: [{ role: "user", content: [source] }] }
+    const redact = (sessionID) => ({ sessionID, system: [], messages: [{ role: "user", content: [source] }] })
+    const input = redact(base.id)
     yield* hooks.trigger("session", "context", input)
     redacted = input.messages[0].content[0].text
     assert.notEqual(redacted, source.text)
     assert.equal(source.text, "RUNTIME-TEST-VALUE")
-    assert.equal(yield* rpc.call("opencode-vibeguard.display", "restoreText", { sessionID: "runtime-session", text: redacted }), source.text)
-    assert.equal(yield* rpc.call("opencode-vibeguard.display", "restoreText", { sessionID: "another-session", text: redacted }), redacted)
+    const call = (sessionID, text) => rpc.call("opencode-vibeguard.display", "restoreText", { sessionID, text })
+    assert.equal(yield* call(base.id, redacted), source.text)
+
+    // Exercise the trusted lookup even when a mapping exists in the wrong
+    // instance. The real adapter must distinguish base, workspace and missing.
+    const workspaceInput = redact(workspace.id)
+    const missingInput = redact("ses_missing_runtime")
+    const movedInput = redact(moved.id)
+    const removedInput = redact(removed.id)
+    yield* hooks.trigger("session", "context", workspaceInput)
+    yield* hooks.trigger("session", "context", missingInput)
+    yield* hooks.trigger("session", "context", movedInput)
+    yield* hooks.trigger("session", "context", removedInput)
+    const workspaceText = workspaceInput.messages[0].content[0].text
+    const missingText = missingInput.messages[0].content[0].text
+    const movedText = movedInput.messages[0].content[0].text
+    const removedText = removedInput.messages[0].content[0].text
+    assert.equal(yield* call(workspace.id, workspaceText), workspaceText)
+    assert.equal(yield* call("ses_missing_runtime", missingText), missingText)
+    assert.equal(yield* call(removed.id, removedText), source.text)
+    yield* sessions.remove(removed.id)
+    assert.equal(yield* call(removed.id, removedText), removedText)
+    assert.equal(yield* call(moved.id, movedText), source.text)
+    yield* bus.publish(SessionEvent.Moved, {
+      sessionID: moved.id,
+      projectID: moved.projectID,
+      location: { directory: location.directory, workspaceID: "wrk_probe" },
+    })
+    assert.equal((yield* sessions.get(moved.id)).location.workspaceID, "wrk_probe")
+    assert.equal(yield* call(moved.id, movedText), movedText)
   }).pipe(Effect.provide(layer))))
 
   // Host-provided Solid must be the same reactive instance used by the TUI.
   const { createRoot, createMemo } = await load("packages/tui/node_modules/solid-js/dist/server.js")
-  let preprocess, pending, clean, memo, disposeRoot
+  let preprocess, pending, clean, memo, disposeRoot, movedEvent, unsubscribed = false
   clean = tui.setup({
     location: { directory: "/test" },
     client: { rpc: () => ({ restoreText: () => new Promise((resolve) => { pending = resolve }) }) },
     markdown: { registerPreprocessor: (callback) => { preprocess = callback; return () => { preprocess = undefined } } },
+    data: { on: (name, callback) => {
+      assert.equal(name, "session.moved")
+      movedEvent = callback
+      return () => { unsubscribed = true }
+    } },
   })
   createRoot((dispose) => {
     disposeRoot = dispose
@@ -82,9 +127,16 @@ try {
   pending("RUNTIME-TEST-VALUE")
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(memo(), "RUNTIME-TEST-VALUE")
+  movedEvent({ data: { sessionID: "runtime-session" } })
+  assert.equal(memo(), redacted)
+  await new Promise((resolve) => setImmediate(resolve))
+  pending(redacted)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(memo(), redacted)
   clean()
   disposeRoot()
   assert.equal(preprocess, undefined)
+  assert.equal(unsubscribed, true)
   console.log("OpenCode 2.0.32 loader, RPC, redaction and Solid reactivity verified")
 } finally {
   if (previous === undefined) delete process.env.OPENCODE_VIBEGUARD_CONFIG

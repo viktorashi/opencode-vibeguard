@@ -124,12 +124,21 @@ The V2 adapter (`src/v2.js`) maps the existing redaction engine onto the V2 hook
 ### Experimental V2 display restoration
 
 Rendered assistant Markdown can restore known placeholders asynchronously, without
-changing stored messages or model requests. It requires the OpenCode 2.0.32 TUI
-backport `f80c4ba738` (including its synchronous `markdown.registerPreprocessor`
-API); unpatched V2 leaves placeholders visible. Source view is not transformed.
-Partial or unknown placeholders remain visible until a complete, known token is
-available. Text over 65,536 characters is not sent for restoration; results over
-that limit are not restored.
+changing stored messages or model requests. It requires OpenCode 2.0.32 backport
+`137a6ad873`, including its synchronous `markdown.registerPreprocessor` and
+trusted server-only `ctx.session.location` APIs. Without both, placeholders stay
+visible. Source view is not transformed. Partial or unknown placeholders remain
+visible until a complete, known token is available. Text over 65,536 characters
+is not sent for restoration; results over that limit are not restored. Streaming updates are debounced per message part;
+a failed request is eligible for retry after a short cooldown on a later render.
+
+The server verifies the session's current trusted location on every restore RPC.
+Missing, unavailable, moved or mismatched sessions fail closed. HTTP RPC in 2.0.32
+cannot route to workspace instances, so workspace sessions are intentionally not
+restored. The public TUI session location omits workspace identity; a request for
+such a session may reach the base instance, which refuses to restore it. Cached
+results are invalidated when the TUI receives a session-moved event; until that
+event arrives, already-rendered text can remain visible.
 
 The TUI requests restoration of individual text strings for a particular session,
 not the mapping table. **This is not a session authorization boundary:** any client
