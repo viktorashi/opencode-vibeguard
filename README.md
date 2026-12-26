@@ -124,10 +124,14 @@ The V2 adapter (`src/v2.js`) maps the existing redaction engine onto the V2 hook
 ### V2 known difference
 
 V2 currently exposes no equivalent of the V1 `experimental.text.complete` hook,
-so the *display/persistence* restore step is unavailable there. Secrets are still
-never sent upstream (the request-side redaction and the pre-tool restore both
-work), but placeholders may remain in the model's own echoed text on screen and
-in the local database.
+so the *display/persistence* restore step is unavailable there. Placeholders may
+remain in the model's echoed text on screen and in the local database.
+
+Request redaction covers text and supported tool input/output values, including
+primary, compaction, title and session-generate requests. It does not inspect
+media attachments or object property names. Do not rely on it to protect secrets
+in those locations. Mappings are in memory and disappear when the plugin reloads
+or its service restarts.
 
 ## Configuration
 
