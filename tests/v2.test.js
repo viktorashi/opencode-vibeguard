@@ -90,6 +90,13 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
     },
     async (dir) => {
       const { ctx, hooks } = makeFakeContext(dir)
+      let rpc
+      let rpcDisposed = false
+      ctx.rpc = { register: async (definition, handlers) => {
+        assert.deepEqual(Object.keys(definition.methods), ["restoreText"])
+        rpc = handlers
+        return { dispose: async () => { rpcDisposed = true } }
+      } }
       const cleanup = await vibeguardSetup(ctx)
       assert.equal(typeof cleanup, "function")
       for (const name of ["context", "compaction", "generate", "title"]) {
@@ -138,6 +145,10 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       const redactedText = input.messages[0].content[0].text
       assert.doesNotMatch(redactedText, /SUPERSECRET-123/)
       assert.match(redactedText, /__VG_API_KEY_[a-f0-9]{12}__/)
+      assert.equal(await rpc.restoreText({ sessionID: "ses_test", text: redactedText }), "key=SUPERSECRET-123")
+      assert.equal(await rpc.restoreText({ sessionID: "other", text: redactedText }), redactedText)
+      const unknown = "__VG_" + "API_KEY_000000000000__"
+      assert.equal(await rpc.restoreText({ sessionID: "ses_test", text: unknown }), unknown)
       assert.doesNotMatch(JSON.stringify(input.messages[1].content[0].input), /SUPERSECRET-123/)
       assert.doesNotMatch(JSON.stringify(input.messages[2].content[0].result), /SUPERSECRET-123/)
 
@@ -157,6 +168,8 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       assert.equal(freeformEvent.input, "key=SUPERSECRET-123")
 
       await cleanup()
+      assert.equal(rpcDisposed, true)
+      assert.equal(await rpc.restoreText({ sessionID: "ses_test", text: redactedText }), redactedText)
     },
   )
 })
