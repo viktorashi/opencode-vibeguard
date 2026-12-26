@@ -3,7 +3,7 @@ import { buildPatternSet } from "./patterns.js"
 import { PlaceholderSession } from "./session.js"
 import { redactText } from "./engine.js"
 import { redactDeep, restoreDeep } from "./deep.js"
-import { restoreText } from "./restore.js"
+import { restoreTextBounded } from "./restore.js"
 import { definition } from "../rpc.js"
 
 /**
@@ -102,17 +102,28 @@ export async function vibeguardSetup(ctx) {
   }
 
   const registrations = []
+  let disposed = false
 
-  // Never create a session or expose mappings for an unknown session. This RPC
-  // returns only the requested text, not the mapping table.
-  if (ctx.rpc?.register) {
+  // HTTP RPC cannot route to a workspace instance in 2.0.32. More importantly,
+  // the public session API strips workspaceID, so only the trusted server-only
+  // lookup can establish that a mapped session still belongs to this instance.
+  if (ctx.location?.workspaceID === undefined && ctx.rpc?.register) {
     registrations.push(await ctx.rpc.register(definition, {
       restoreText: async ({ sessionID, text }) => {
+        if (disposed || !sessions.has(sessionID) || typeof ctx.session?.location !== "function") return text
+        let location
+        try {
+          location = await ctx.session.location({ sessionID })
+        } catch {
+          return text
+        }
+        if (disposed || typeof ctx.location?.directory !== "string" || !ctx.location.directory ||
+            !location || location.directory !== ctx.location.directory ||
+            location.workspaceID !== ctx.location.workspaceID || location.workspaceID !== undefined) return text
         const session = sessions.get(sessionID)
         if (!session) return text
         session.cleanup()
-        const restored = restoreText(text, session)
-        return restored.length <= 65536 ? restored : text
+        return restoreTextBounded(text, session, 65536)
       },
     }))
   }
@@ -172,6 +183,7 @@ export async function vibeguardSetup(ctx) {
 
   // V2 在卸载/销毁时调用返回的 cleanup。
   return async () => {
+    disposed = true
     sessions.clear()
     for (const registration of registrations) {
       try {

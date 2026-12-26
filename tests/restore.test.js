@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 
 import { PlaceholderSession } from "../src/session.js"
 import { restoreDeep } from "../src/deep.js"
+import { restoreTextBounded } from "../src/restore.js"
 
 const session = () => new PlaceholderSession({ prefix: "__VG_", ttlMs: 1000, maxMappings: 100 })
 
@@ -18,6 +19,17 @@ test("restoreDeep refuses to run with a placeholder it can't restore", () => {
   const s = session()
   const stale = s.generatePlaceholder("s3cret-value", "EMAIL")
   assert.throws(() => restoreDeep({ content: `user: ${stale}` }, s), /refusing to run the tool/)
+})
+
+test("bounded restoration stops looking up as soon as the limit is exceeded", () => {
+  const s = session()
+  const ph = s.getOrCreatePlaceholder("x".repeat(4096), "TEXT")
+  let lookups = 0
+  const lookup = s.lookup.bind(s)
+  s.lookup = (value) => { lookups++; return lookup(value) }
+  const input = Array(1000).fill(ph).join(" ")
+  assert.equal(restoreTextBounded(input, s, 65536), input)
+  assert.equal(lookups, 16)
 })
 
 test("a mapping in use doesn't expire", (t) => {
