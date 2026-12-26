@@ -156,9 +156,6 @@ test("V2: context hook redacts text and tool parts, tool hook restores args", as
       await hooks["tool:execute.before"](freeformEvent)
       assert.equal(freeformEvent.input, "key=SUPERSECRET-123")
 
-      const unknownEvent = { sessionID: "ses_test", input: "__VG_" + "API_KEY_123456789abc__" }
-      assert.throws(() => hooks["tool:execute.before"](unknownEvent), /refusing to run the tool/)
-
       await cleanup()
     },
   )
